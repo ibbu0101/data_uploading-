@@ -24,7 +24,11 @@ PHONE_RIG = "Phone stereo rig"
 E2 = "E2 stereo"
 STEREO_HAT = "Stereo hat"
 HEAD_CAMERA = "Head camera"
-DEVICE_NAMES = (GILABS, BUILDAI, PHONE_RIG, E2, STEREO_HAT, HEAD_CAMERA)
+# Added 30 Nov 2026. No card rule yet (we have not seen their card layout), so like the stereo
+# hat they are never detected: the operator picks them when the station asks.
+DEEPREACH = "DeepReach DR-H01S"
+ESHAN = "Eshan stereo"
+DEVICE_NAMES = (GILABS, BUILDAI, PHONE_RIG, E2, STEREO_HAT, HEAD_CAMERA, DEEPREACH, ESHAN)
 
 # Device -> passes it may use, in order of preference.
 DEVICE_PASSES = {
@@ -34,8 +38,10 @@ DEVICE_PASSES = {
     E2: ("ots-stereo",),
     STEREO_HAT: ("ots-stereo",),
     HEAD_CAMERA: ("sieve", "ots-mono"),  # Sieve if this laptop has it, else ots-mono.
+    DEEPREACH: ("deepreach",),
+    ESHAN: ("eshan",),
 }
-STEREO_PASSES = {"gilabs", "buildai", "ots-stereo"}  # `camera` in _info: stereo; else mono.
+STEREO_PASSES = {"gilabs", "buildai", "ots-stereo", "deepreach", "eshan"}  # `camera` in _info: stereo; else mono.
 
 # Not ours, or not footage: never uploaded, always reported.
 _EXCLUDED_PREFIXES = {

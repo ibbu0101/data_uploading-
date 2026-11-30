@@ -504,6 +504,25 @@ def test_skipping_unplaced_files_uploads_the_rest(station):
         == ["DVR/VIDEO/a.mp4"]
 
 
+@pytest.mark.parametrize("device, folder", [("DeepReach DR-H01S", "deepreach/stereo/"),
+                                            ("Eshan stereo", "eshan/stereo/")])
+def test_client_devices_go_to_their_own_stereo_folder(tmp_path, device, folder):
+    h = PeakAiHarness(tmp_path, passes=("deepreach", "eshan"))
+    try:
+        h.station.open_session(SESSION)
+        h.write("D", {"clips/rec_0001.mp4": b"x" * 10})
+        h.wait_states(D=CardState.NEEDS_DECISION)  # Never detected: a person picks the device.
+        assert h.station.place_card("sim-D", device=device) == "placed"
+        h.wait_states(D=CardState.UPLOADED)
+        h.wait_for(lambda: any("/_info/" in name for name in h.objects(folder)))
+        names = h.objects(folder + "garage/bijapur/")
+        assert any(name.endswith("/clips/rec_0001.mp4") for name in names)
+        info = json.loads(h.store.objects[next(n for n in names if "/_info/" in n)]["data"])
+        assert info["device"] == device and info["camera"] == "stereo"
+    finally:
+        h.close()
+
+
 def test_card_waits_when_this_laptop_lacks_the_pass(tmp_path):
     h = PeakAiHarness(tmp_path, passes=("ots-stereo",))
     try:
