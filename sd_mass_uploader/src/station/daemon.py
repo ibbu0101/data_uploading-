@@ -47,8 +47,18 @@ def build_profile(app):
 
     keeper = PassKeeper(pack, settings.peakai, key_loader)
     store = PeakAiStore(pack, keeper, settings.upload)
+    vendor = packets = None
+    if settings.vendor_platform.enabled:  # Sessions open from a packet code (src/vendor).
+        from src.database.vendor_repository import VendorPacketRepository
+        from src.vendor.client import VendorPlatform, read_station_key
+
+        station_key = settings.resolve(settings.vendor_platform.key_file)
+        vendor = VendorPlatform(settings.vendor_platform,
+                                lambda: read_station_key(station_key))
+        packets = VendorPacketRepository(app.db)
     profile = PeakAiProfile(settings, pack, keeper, store, app.sessions, app.scans,
-                            PeakAiRepository(app.db), key_loader)
+                            PeakAiRepository(app.db), key_loader, vendor=vendor,
+                            packets=packets)
     logger.info("PeakAI pack %s (v%s) is active: uploads go to gs://%s", pack.source_name,
                 pack.version, pack.bucket)
     return profile, profile.store
@@ -121,9 +131,11 @@ class Daemon:
         profile, store_factory = build_profile(app)
         if profile is not None:
             self.keeper = profile.keeper
+        # Internet lines: found, checked and measured for the whole life of the station.
+        self.lines = app.lines(on_event=self.bus.publish)
         self.station = Station(settings, app.sessions, app.scans, StationRepository(app.db),
                                store_factory, app.finalizer_or_offline, self.bus,
-                               profile=profile)
+                               profile=profile, lines=self.lines)
         self._keeper_stop = threading.Event()
         self._source = create_source(settings.station, app.adapter, app.inventory,
                                      settings.base_dir)
@@ -136,6 +148,7 @@ class Daemon:
         self.api_error: str | None = None
         self.systemd = SystemdNotifier()
         self._last_pass = time.monotonic()
+        self.fixer = self._fixer(settings)
         self._status = "Starting"
 
     def request_stop(self, *_: object) -> None:
@@ -147,6 +160,8 @@ class Daemon:
         waker = UdevWaker(self._wake)
         try:
             self.station.restore()
+            if self.lines is not None:
+                self.lines.start()
             self._open_from_file()
             self._start_api()
             if self.keeper is not None:  # Keeps every pass's token fresh, like peakai-tokens.sh.
@@ -177,7 +192,11 @@ class Daemon:
             if self.api is not None:
                 self.api.stop()
             logger.info("Station stopping: finishing files in progress")
+            if self.fixer is not None:
+                self.fixer.stop()
             self.station.shutdown()
+            if self.lines is not None:
+                self.lines.stop()
             self._write_state(stopped=True)
             self._lock.release()
         return 0
@@ -194,6 +213,11 @@ class Daemon:
         except UploaderError as exc:
             logger.error("Station tick failed: %s", exc)
         state = self._write_state()
+        if self.fixer is not None:
+            try:
+                self.fixer.observe(state)  # Starts Claude Code in the background, never waits.
+            except Exception as exc:  # noqa: BLE001 - the fixer must never stop the station
+                logger.warning("Claude fixer: %s", exc)
         self._status = status_line(state)
         self._last_pass = time.monotonic()
 
@@ -267,6 +291,22 @@ class Daemon:
                              str(self._settings.resolve(socket)) if socket else "")
         if not self.api.start():
             self.api_error = self.api.error  # Uploads continue; the CLI falls back to the DB.
+
+    def _fixer(self, settings):
+        """Claude Code fixes problems while uploads continue (claude_fix in config.yaml)."""
+        if not settings.claude_fix.enabled:
+            return None
+        import sys
+
+        from src.ai.claude_fixer import APP_DIR, ClaudeFixer, FixContext
+
+        config = settings.base_dir / "config.yaml"
+        context = FixContext(sys.executable, str(APP_DIR / "main.py"),
+                             str(config) if config.exists() else None,
+                             str(settings.resolve(settings.logging.directory)))
+        return ClaudeFixer(settings.claude_fix, context,
+                           settings.resolve(settings.logging.directory) / "claude-fixes",
+                           APP_DIR, publish=self.bus.publish)
 
     def _write_state(self, stopped: bool = False) -> dict:
         state = self.station.view().to_dict()

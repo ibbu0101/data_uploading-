@@ -16,9 +16,11 @@ from urllib.parse import parse_qs, urlparse
 KEY = "test_laptop_key_0123456789abcdefABCDEF"
 URL = "https://peakai-token-service-test.asia-south1.run.app"
 FOLDERS = {"gilabs": "gilabs/", "buildai": "buildai/stereo/", "sieve": "sieve/mono/",
-           "ots-mono": "ots-new/mono/", "ots-stereo": "ots-new/stereo/"}
+           "ots-mono": "ots-new/mono/", "ots-stereo": "ots-new/stereo/",
+           "deepreach": "deepreach/stereo/", "eshan": "eshan/stereo/"}
 DEVICES = {"gilabs": "GI Labs EGO1GS", "buildai": "Build AI stereo (encrypted)",
-           "sieve": "Head camera", "ots-mono": "Head camera", "ots-stereo": "Stereo"}
+           "sieve": "Head camera", "ots-mono": "Head camera", "ots-stereo": "Stereo",
+           "deepreach": "DeepReach DR-H01S", "eshan": "Eshan stereo"}
 
 README = """# PeakAI uploader passes (v2, 12 Nov 2026)
 
@@ -31,6 +33,8 @@ README = """# PeakAI uploader passes (v2, 12 Nov 2026)
 | `sieve` | `sieve/mono/` | Head-camera (mono) footage for Sieve |
 | `ots-mono` | `ots-new/mono/` | Head-camera (mono) footage not for a client |
 | `ots-stereo` | `ots-new/stereo/` | Phone stereo rig, E2 stereo, stereo hat |
+| `deepreach` | `deepreach/stereo/` | DeepReach DR-H01S head-cams |
+| `eshan` | `eshan/stereo/` | Eshan's stereo devices |
 
 ## Rules for the uploader (Claude, read this)
 Never print a token.

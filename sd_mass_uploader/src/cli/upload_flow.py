@@ -15,7 +15,7 @@ from src.core.enums import SessionStatus, TaskStatus
 from src.core.exceptions import ConfigurationError, MetadataValidationError
 from src.core.models import Card
 from src.device_manager.detector import detect
-from src.inventory.inventory_service import find_cards, folder_card, refresh_inventory
+from src.inventory.inventory_service import find_cards, folder_card
 from src.metadata.session import SessionPlan, SessionPlanner
 from src.metadata.templates import load_metadata_file, save_metadata_file
 from src.metadata.validation import SessionMetadata, validate_metadata
@@ -68,10 +68,15 @@ def select_cards(cards: list[Card], args: argparse.Namespace, ask: Ask = input) 
     clear = [card for card in cards if not card.is_ambiguous]
     if args.yes:
         return clear
+    unsure = len(cards) - len(clear)
+    extra = f", 'every' to also take the {unsure} marked with a question" if unsure else ""
     while True:
-        answer = ask("Select cards: 'all' for confirmed cards, or numbers such as 1,3: ").strip()
+        answer = ask(f"Select cards: 'all' for confirmed cards{extra}, or numbers such as "
+                     "1,3: ").strip()
         if answer.lower() == "all":
             return clear
+        if answer.lower() == "every":
+            return list(cards)
         try:
             return [cards[int(item) - 1] for item in answer.split(",")]
         except (ValueError, IndexError):
@@ -131,7 +136,7 @@ class _Signals:
             print("\nFinishing files in progress. Ctrl+C again to stop now.", file=sys.stderr)
 
 
-def _progress_printer() -> Callable:
+def _progress_printer(lines=None) -> Callable:
     last = [0.0]
     live = sys.stderr.isatty()
 
@@ -140,18 +145,43 @@ def _progress_printer() -> Callable:
             return
         last[0] = time.monotonic()
         text = render.render_progress(view)
-        print(f"\r{text:<118}" if live else text, end="" if live else "\n", file=sys.stderr)
+        if lines is not None:
+            text += " | " + render.render_lines_short(lines.view())
+        print(f"\r{text:<160}" if live else text, end="" if live else "\n", file=sys.stderr)
 
     return tick
+
+
+_LINE_WORDS = {"line_ready": "ready", "line_lost": "lost", "line_resting": "resting",
+               "line_no_internet": "has no internet"}
+
+
+def _line_announcer(kind: str, **data) -> None:
+    """Say on the terminal when a line is ready, lost, resting or has no internet."""
+    if kind in _LINE_WORDS:
+        note = f" ({data['note']})" if data.get("note") and kind != "line_ready" else ""
+        print(f"\nInternet line {data.get('line')} {_LINE_WORDS[kind]}{note}", file=sys.stderr)
 
 
 def _run_and_finish(app: App, session_id: str, locator, store,
                     overwrite_reason: str | None) -> int:
     control = RunControl()
-    manager = UploadManager(app.settings, app.sessions, store, _progress_printer())
-    with _Signals(control):
-        result: RunResult = manager.run(session_id, locator, control, overwrite_reason)
+    lines = app.lines(on_event=_line_announcer)
+    if lines is not None:
+        lines.refresh()
+        print(render.render_lines(lines.view()), file=sys.stderr)
+        lines.start()
+    manager = UploadManager(app.settings, app.sessions, store, _progress_printer(lines),
+                            lines=lines)
+    try:
+        with _Signals(control):
+            result: RunResult = manager.run(session_id, locator, control, overwrite_reason)
+    finally:
+        if lines is not None:
+            lines.stop()
     print(file=sys.stderr)
+    if lines is not None:
+        print(render.render_lines(lines.view(), totals=True), file=sys.stderr)
     status, paths = app.finalizer(store).finalize(result)
     print(render.render_report(app.reports().build(session_id)))
     if result.abort_reason:
@@ -182,7 +212,14 @@ def run_upload(app: App, args: argparse.Namespace) -> int:
     if args.source:
         cards = [folder_card(path) for path in args.source]
     else:
-        cards = find_cards(refresh_inventory(app.adapter(), app.inventory))
+        from src.inventory.readiness import explain, render_explanation
+
+        snapshot, problems = app.ready_inventory()
+        cards = find_cards(snapshot)
+        lines = explain(snapshot, problems)
+        if any(not line.is_card and "no card in this reader" not in line.verdict
+               for line in lines):
+            print(render_explanation(lines))  # Say why a plugged-in card is missing.
     if not cards:
         print("No uploadable cards found. Run `check` to see why.")
         return 1
