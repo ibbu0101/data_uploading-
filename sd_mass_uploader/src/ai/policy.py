@@ -76,7 +76,8 @@ _SMARTCTL_WRITES = {"-s", "--smart", "-o", "--offlineauto", "-S", "--saveauto", 
 _SECRET = re.compile(
     r"(credentials\.json|api-token|ai\.env|application_default_credentials|\.config/gcloud"
     r"|laptop_key|_token\.txt|PEAKAI_PASS_|PeakAI-Uploader/tokens|/secrets/|X-PeakAI-Key"
-    r"|/etc/shadow|/etc/sudoers|id_rsa|id_ed25519|\.pem$|\.key$|ANTHROPIC_API_KEY|/environ)",
+    r"|/etc/shadow|/etc/sudoers|id_rsa|id_ed25519|\.pem$|\.key$|ANTHROPIC_API_KEY|/environ"
+    r"|OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|ai_providers)",
     re.IGNORECASE,
 )
 _SECRET_PROGRAMS = {"printenv", "env", "set", "declare", "export", "gcloud", "keyctl"}

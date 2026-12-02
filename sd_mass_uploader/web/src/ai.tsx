@@ -1,10 +1,11 @@
 // The AI troubleshooter: a conversation, with an approval step for every command it wants to run.
 import {
-  Bot, Check, Send, ShieldCheck, Square, X,
+  Bot, Check, Send, Settings2, ShieldCheck, Square, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 import { clock } from "./format";
+import { AiProviderSettings } from "./providers";
 import type { AiEntry, AiSession } from "./types";
 import { Button, Panel, useAction } from "./ui";
 
@@ -15,7 +16,15 @@ export function AiPanel({ start, onClose }: {
   const [session, setSession] = useState<AiSession | null>(null);
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [configure, setConfigure] = useState(false);
+  const [using, setUsing] = useState<string>("");
   const { run, busy } = useAction();
+  const loadUsing = useCallback(() => {
+    api<{ provider_label?: string; model?: string }>("GET", "/api/v1/ai")
+      .then((info) => setUsing(info.provider_label ? `${info.provider_label} · ${info.model}` : ""))
+      .catch(() => setUsing(""));
+  }, []);
+  useEffect(loadUsing, [loadUsing]);
   const started = useRef(false);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -79,6 +88,15 @@ export function AiPanel({ start, onClose }: {
         It checks the station by itself. Every command it wants to run waits for you. It can
         never change a card or read keys.
       </p>
+      <div className="actions-row">
+        <span className="muted small">AI: {session?.model
+          ? `${session.provider} · ${session.model}` : using || "not set up"}</span>
+        <Button size="sm" kind="ghost" icon={<Settings2 size={16} />}
+                onClick={() => setConfigure(!configure)}>
+          {configure ? "Close AI settings" : "AI API Configuration"}
+        </Button>
+      </div>
+      {configure && <AiProviderSettings onChanged={loadUsing} />}
       {error && <p className="error-text">{error}</p>}
       <div className="transcript" aria-live="polite">
         {!sessionId && !error && (

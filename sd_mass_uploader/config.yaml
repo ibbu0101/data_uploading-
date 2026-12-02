@@ -86,7 +86,12 @@ api:
 # Diagnosis runs on its own; any shell command needs operator approval; card writes are blocked.
 ai:
   enabled: true
-  model: "claude-opus-5-5"
+  # Which AI the troubleshooter uses until one is chosen in the console (Setup > AI API
+  # Configuration): anthropic, openai_codex, chatgpt or gemini. Keys are never put here: register
+  # them in the console, or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY.
+  provider: "anthropic"
+  providers_file: "data/station/secrets/ai_providers.json"
+  model: "claude-opus-5-5"  # The Claude model; other providers' models are set in the console.
   effort: "high"
   max_iterations: 25
   token_budget: 400000

@@ -124,6 +124,17 @@ class AiMessageRequest(BaseModel):
     operator: str | None = Field(None, max_length=100)
 
 
+class AiProviderRequest(BaseModel):
+    # No length rules here on purpose: a rejected body is echoed back, and that would show the key.
+    api_key: str | None = Field(None, description="The provider's API key. Empty keeps the "
+                                                  "saved key. Never returned by any endpoint")
+    model: str | None = Field(None, description="Model name; empty keeps the current one")
+
+
+class AiActivateRequest(BaseModel):
+    provider: str = Field(description="anthropic, openai_codex, chatgpt or gemini")
+
+
 class AiDecisionRequest(BaseModel):
     approve: bool
     operator: str | None = Field(None, max_length=100, description="Who decided, for the audit")
@@ -385,6 +396,53 @@ def create_app(services: ApiServices) -> FastAPI:
         require_ai().stop(ai_session_id)
         return {"ok": True}
 
+    # --- AI API Configuration: providers and keys. Keys go in, never out.
+
+    def providers():
+        return require_ai().providers
+
+    def provider_call(action: Callable[[], Any]) -> Any:
+        from src.ai.providers import ProviderError
+
+        try:
+            return action()
+        except ProviderError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @app.get("/api/v1/ai/providers", tags=["ai"], dependencies=auth)
+    def ai_providers() -> dict:
+        """Each provider: whether a key is registered (and where from), model, SDK. No keys."""
+        return providers().describe()
+
+    @app.put("/api/v1/ai/providers/{provider_id}", tags=["ai"], dependencies=auth)
+    def ai_provider_register(provider_id: str, body: AiProviderRequest) -> dict:
+        """Register, update or replace a provider's key and/or model."""
+        provider_call(lambda: providers().register(provider_id, body.api_key, body.model))
+        return providers().describe()
+
+    @app.delete("/api/v1/ai/providers/{provider_id}/key", tags=["ai"], dependencies=auth)
+    def ai_provider_clear(provider_id: str) -> dict:
+        provider_call(lambda: providers().clear_key(provider_id))
+        return providers().describe()
+
+    @app.post("/api/v1/ai/providers/{provider_id}/test", tags=["ai"], dependencies=auth)
+    async def ai_provider_test(provider_id: str, body: AiProviderRequest) -> dict:
+        """Check a key and model with the provider (no tokens spent). Uses the key in the body
+        if given, so it can be tested before saving; otherwise the registered one."""
+        from src.ai.providers import ProviderError
+
+        try:
+            return await run_in_threadpool(providers().test, provider_id, body.api_key,
+                                           body.model)
+        except ProviderError as exc:
+            return {"ok": False, "provider": provider_id, "message": str(exc)}
+
+    @app.post("/api/v1/ai/providers/active", tags=["ai"], dependencies=auth)
+    def ai_provider_activate(body: AiActivateRequest) -> dict:
+        """Use this provider for new AI sessions (running ones keep theirs)."""
+        provider_call(lambda: providers().activate(body.provider))
+        return providers().describe()
+
     # --- settings and the PeakAI pack (Setup screen)
 
     def require_settings():
@@ -409,7 +467,11 @@ def create_app(services: ApiServices) -> FastAPI:
             "ai": {"enabled": s.ai.enabled, "model": s.ai.model, "effort": s.ai.effort,
                    "auto_station_actions": s.ai.auto_station_actions,
                    "redact_personal": s.ai.redact_personal,
-                   "key_present": bool(os.environ.get("ANTHROPIC_API_KEY"))},
+                   "provider": services.ai.providers.active_id() if services.ai else
+                   s.ai.provider,
+                   "key_present": (services.ai.providers.key_for(
+                       services.ai.providers.active_id())[0] is not None) if services.ai else
+                   bool(os.environ.get("ANTHROPIC_API_KEY"))},
             "peakai": {"vendor_code": s.peakai.vendor_code,
                        "machine_name": s.peakai.machine_name or None},
             "api": {"host": s.api.host, "port": s.api.port},

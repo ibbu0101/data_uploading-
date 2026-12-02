@@ -199,8 +199,19 @@ export interface AiApproval {
 export interface AiSession {
   ai_session_id: string; status: string; started_at: string; problem_id: string | null;
   tokens_used: number; pending_approval: AiApproval | null; error: string | null;
-  transcript: AiEntry[];
+  transcript: AiEntry[]; provider: string | null; model: string | null;
 }
+
+export interface AiProviderRow {
+  id: string; label: string; key_label: string; key_slot: string;
+  key_source: "saved" | "environment" | "none"; key_saved_at: string | null;
+  env_vars: string[]; key_help: string; model: string; default_model: string;
+  sdk_installed: boolean; sdk_package: string; shares_key_with: string[]; active: boolean;
+}
+
+export interface AiProviders { active: string; providers: AiProviderRow[] }
+
+export interface AiProviderTest { ok: boolean; provider: string; model?: string; message: string }
 
 export interface PackCheck {
   ok: boolean; lines: string[]; errors: string[]; warnings: string[];

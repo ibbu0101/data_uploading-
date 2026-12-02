@@ -1,4 +1,8 @@
-"""The AI troubleshooter: a Claude conversation that diagnoses a problem and fixes what it can.
+"""The AI troubleshooter: a conversation that diagnoses a problem and fixes what it can.
+
+It talks to the provider chosen in AI API Configuration (Claude, OpenAI Codex / GPT or Gemini,
+src/ai/providers.py). Each session keeps the provider and model it started with; switching
+provider applies to the next session.
 
 A manual tool loop (not the SDK's tool runner) so each approval happens before anything runs.
 Every request, tool call, approval and result goes to the audit log and onto the event bus.
@@ -14,6 +18,14 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from src.ai.providers import (
+    FALLBACK_BETA,  # noqa: F401 - kept for callers that import it from here
+    PROVIDERS,
+    AnthropicModel,
+    ChatModel,
+    ProviderError,
+    ProviderRegistry,
+)
 from src.ai.tools import TOOL_DEFINITIONS, Toolbox
 from src.core.settings import Settings
 from src.core.timeutil import utc_now
@@ -21,8 +33,6 @@ from src.database.ai_repository import AiAuditRepository
 from src.station.station import Station, StationError, StationNotFound
 
 logger = logging.getLogger(__name__)
-
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 SYSTEM_PROMPT = """\
 You are the troubleshooting assistant built into an SD card upload station. The station reads \
@@ -94,21 +104,27 @@ class AiSession:
     pending: Approval | None = None
     tokens_used: int = 0
     error: str | None = None
+    provider: str | None = None  # The provider and model this session talks to.
+    model: str | None = None
     messages: list[dict] = field(default_factory=list, repr=False)
 
     def summary(self) -> dict:
         return {"ai_session_id": self.ai_session_id, "status": self.status,
                 "started_at": self.started_at, "problem_id": self.problem_id,
-                "tokens_used": self.tokens_used,
+                "tokens_used": self.tokens_used, "provider": self.provider,
+                "model": self.model,
                 "pending_approval": asdict(self.pending) if self.pending else None}
 
 
 class _Run:
     """One session's worker: owns the conversation and blocks on approvals."""
 
-    def __init__(self, manager: AiTroubleshooter, session: AiSession) -> None:
+    def __init__(self, manager: AiTroubleshooter, session: AiSession,
+                 model: ChatModel | None = None, error: str | None = None) -> None:
         self.manager = manager
         self.session = session
+        self.model = model  # Chosen when the session starts; None with `error`.
+        self.model_error = error
         self.decision = threading.Event()
         self.stop = threading.Event()
         self.thread: threading.Thread | None = None
@@ -142,13 +158,19 @@ class _Run:
 class AiTroubleshooter:
     def __init__(self, settings: Settings, station: Station, audit: AiAuditRepository,
                  client_factory: Callable[[], Any] | None = None,
-                 toolbox: Toolbox | None = None) -> None:
+                 toolbox: Toolbox | None = None,
+                 providers: ProviderRegistry | None = None) -> None:
+        """`client_factory`: an Anthropic-style client (tests); it pins the session to Claude.
+        Otherwise the provider chosen in AI API Configuration is used."""
         self.settings = settings
         self.station = station
         self.bus = station.bus
         self.audit = audit
         self.toolbox = toolbox or Toolbox(station, settings)
-        self._client_factory = client_factory or _default_client
+        ai = settings.ai
+        self.providers = providers or ProviderRegistry(
+            settings.resolve(ai.providers_file), ai.provider, {"anthropic": ai.model})
+        self._client_factory = client_factory
         self._client: Any = None
         self.lock = threading.RLock()
         self._runs: dict[str, _Run] = {}
@@ -159,7 +181,10 @@ class AiTroubleshooter:
         ai = self.settings.ai
         with self.lock:
             sessions = [run.session.summary() for run in self._runs.values()]
-        return {"enabled": ai.enabled, "model": ai.model, "effort": ai.effort,
+        provider = self.providers.active_id()
+        return {"enabled": ai.enabled, "provider": provider,
+                "provider_label": PROVIDERS[provider].label,
+                "model": self.providers.model_for(provider), "effort": ai.effort,
                 "auto_station_actions": ai.auto_station_actions,
                 "redact_personal": ai.redact_personal, "sessions": sessions[-20:]}
 
@@ -169,10 +194,14 @@ class AiTroubleshooter:
             raise AiUnavailable("The AI troubleshooter is turned off (ai.enabled)")
         prompt = self._opening_prompt(problem_id, question)
         session = AiSession(f"ai-{secrets.token_hex(5)}", utc_now(), started_by, problem_id)
-        run = _Run(self, session)
+        model, error = self._new_model()
+        if model is not None:
+            session.provider, session.model = model.provider.id, model.model
+        run = _Run(self, session, model, error)
         with self.lock:
             self._runs[session.ai_session_id] = run
-        self.audit.add(session.ai_session_id, "started", None, prompt, None, started_by)
+        self.audit.add(session.ai_session_id, "started", session.provider, prompt,
+                       session.model, started_by)
         self.note(session, "operator", question or f"Help with problem {problem_id}")
         session.messages.append({"role": "user", "content": prompt})
         self._launch(run)
@@ -263,19 +292,26 @@ class AiTroubleshooter:
             session.transcript.append(entry)
         self.bus.publish("ai_" + kind, ai_session_id=session.ai_session_id, entry=asdict(entry))
 
-    def _client_or_none(self, session: AiSession) -> Any:
-        if self._client is None:
+    def _new_model(self) -> tuple[ChatModel | None, str | None]:
+        """The model for a new session: the active provider with its registered key."""
+        if self._client_factory is not None:
             try:
-                self._client = self._client_factory()
+                if self._client is None:
+                    self._client = self._client_factory()
             except Exception as exc:  # noqa: BLE001 - shown to the operator, not raised
-                self._fail(session, f"The AI service is not set up: {exc}")
-                return None
-        return self._client
+                return None, f"The AI service is not set up: {exc}"
+            return AnthropicModel(PROVIDERS["anthropic"], "", self.settings.ai.model,
+                                  client=self._client), None
+        try:
+            return self.providers.create(), None
+        except ProviderError as exc:
+            return None, str(exc)
 
     def _turn(self, run: _Run) -> None:
         session, ai = run.session, self.settings.ai
-        client = self._client_or_none(session)
-        if client is None:
+        model = run.model
+        if model is None:
+            self._fail(session, run.model_error or "No AI provider is set up.")
             return
         for _ in range(ai.max_iterations):
             if run.stop.is_set():
@@ -286,27 +322,19 @@ class AiTroubleshooter:
                                                    "budget. Start a new one if needed.")
                 return
             try:
-                response = client.beta.messages.create(
-                    model=ai.model,
-                    max_tokens=ai.max_output_tokens,
-                    system=[{"type": "text", "text": SYSTEM_PROMPT,
-                             "cache_control": {"type": "ephemeral"}}],
-                    tools=TOOL_DEFINITIONS,
-                    messages=session.messages,
-                    output_config={"effort": ai.effort},
-                    betas=[FALLBACK_BETA],
-                    fallbacks="default",
-                )
+                response = model.respond(SYSTEM_PROMPT, TOOL_DEFINITIONS, session.messages,
+                                         ai.max_output_tokens, ai.effort)
             except Exception as exc:  # noqa: BLE001 - classified for the operator below
-                self._fail(session, describe_api_error(exc))
+                logger.warning("AI request to %s failed (%s)", model.provider.id,
+                               type(exc).__name__)
+                self._fail(session, model.describe_error(exc))
                 return
-            session.tokens_used += _tokens(response)
+            session.tokens_used += response.tokens
             if response.stop_reason == "refusal":
                 self._finish(session, STATUS_IDLE, "The AI declined to continue with this "
                                                    "request. Use the built-in fix steps.")
                 return
-            # The full content goes back unchanged, thinking blocks included.
-            session.messages.append({"role": "assistant", "content": response.content})
+            session.messages.append(response.message)  # As the provider needs it back.
             for block in response.content:
                 if getattr(block, "type", None) == "text" and block.text.strip():
                     self.note(session, "assistant", block.text.strip())
@@ -365,39 +393,3 @@ def _describe_call(name: str, args: dict) -> str:
         return f"Wants to run: {args.get('command', '')}  ({args.get('reason', '')})"
     details = ", ".join(f"{key}={value}" for key, value in args.items())
     return f"{name}({details})"
-
-
-def _tokens(response: Any) -> int:
-    usage = getattr(response, "usage", None)
-    if usage is None:
-        return 0
-    return sum(getattr(usage, name, 0) or 0 for name in (
-        "input_tokens", "output_tokens", "cache_read_input_tokens",
-        "cache_creation_input_tokens"))
-
-
-def describe_api_error(exc: Exception) -> str:
-    """Plain words for the operator; the exception class is logged."""
-    try:
-        import anthropic
-    except ImportError:
-        return f"The AI service failed: {exc}"
-    missing_key = isinstance(exc, TypeError) and "authentication method" in str(exc)
-    if missing_key or isinstance(exc, anthropic.AuthenticationError):
-        return ("The AI key is missing or not valid. Set ANTHROPIC_API_KEY for the station "
-                "service, then try again.")
-    if isinstance(exc, anthropic.PermissionDeniedError):
-        return "The AI key is not allowed to use this model."
-    if isinstance(exc, anthropic.RateLimitError):
-        return "The AI service is busy (rate limit). Try again in a minute."
-    if isinstance(exc, anthropic.APIConnectionError):
-        return "Cannot reach the AI service. Check the internet connection."
-    if isinstance(exc, anthropic.APIStatusError):
-        return f"The AI service returned an error ({exc.status_code}). Try again later."
-    return f"The AI service failed: {type(exc).__name__}: {exc}"
-
-
-def _default_client() -> Any:
-    import anthropic
-
-    return anthropic.Anthropic()  # Credentials from ANTHROPIC_API_KEY or `ant auth login`.
