@@ -41,7 +41,8 @@ DEVICE_PASSES = {
     DEEPREACH: ("deepreach",),
     ESHAN: ("eshan",),
 }
-STEREO_PASSES = {"gilabs", "buildai", "ots-stereo", "deepreach", "eshan"}  # `camera` in _info: stereo; else mono.
+# `camera` in _info is stereo for these passes, mono for the rest.
+STEREO_PASSES = {"gilabs", "buildai", "ots-stereo", "deepreach", "eshan"}
 
 # Not ours, or not footage: never uploaded, always reported.
 _EXCLUDED_PREFIXES = {

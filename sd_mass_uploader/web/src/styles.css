@@ -520,3 +520,8 @@ textarea { width: 100%; resize: vertical; }
 .packet-facts dt { font-weight: 600; color: var(--muted); }
 .packet-facts dd { margin: 0; }
 .problems-list { margin: 0 0 0.6rem; padding-left: 1.2rem; }
+
+/* AI API Configuration */
+.ai-config { display: flex; flex-direction: column; gap: 0.6rem; }
+.key-row { margin: 0; flex-wrap: nowrap; }
+.key-row input { flex: 1; min-width: 0; }

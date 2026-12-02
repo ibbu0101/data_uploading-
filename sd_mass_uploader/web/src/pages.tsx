@@ -1,11 +1,12 @@
 // History, Hardware and Setup.
 import {
-  CircleCheck, KeyRound, Upload, X,
+  Bot, CircleCheck, KeyRound, Upload, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import { api, ApiError } from "./api";
 import { since, speed } from "./format";
 import type { PackCheck, StationState } from "./types";
+import { AiProviderSettings } from "./providers";
 import { Button, Empty, Pill, useAction } from "./ui";
 
 // ------------------------------------------------------------------ history
@@ -209,6 +210,13 @@ export function SetupPage({ state }: { state: StationState }) {
             it: <code>sudo systemctl restart sdu-daemon</code>. The zip still holds the key:
             keep it private or delete it.</p>
         )}
+      </section>
+
+      <section className="card-block">
+        <h2 className="with-icon"><Bot size={20} /> AI API Configuration</h2>
+        <p className="muted">Choose which AI the troubleshooter uses: Claude, OpenAI Codex /
+          GPT or Gemini. Register its key, test it, then press "Use this AI".</p>
+        <AiProviderSettings />
       </section>
 
       {settings && (

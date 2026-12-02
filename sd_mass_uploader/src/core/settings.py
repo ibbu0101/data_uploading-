@@ -140,10 +140,14 @@ class ApiSettings:
 
 @dataclass
 class AiSettings:
-    """The AI troubleshooter (Claude API). The key comes from ANTHROPIC_API_KEY, never here."""
+    """The AI troubleshooter. Keys are never here: they are registered in the console (AI API
+    Configuration, kept in `providers_file`, 0600) or come from ANTHROPIC_API_KEY,
+    OPENAI_API_KEY or GEMINI_API_KEY."""
 
     enabled: bool = True
-    model: str = "claude-opus-5-5"
+    provider: str = "anthropic"  # anthropic, openai_codex, chatgpt or gemini, until one is chosen.
+    providers_file: str = "data/station/secrets/ai_providers.json"
+    model: str = "claude-opus-5-5"  # The Anthropic model; the others are chosen in the console.
     effort: str = "high"  # low, medium, high, xhigh or max.
     max_iterations: int = 25  # Model turns per request before it must stop and report.
     max_output_tokens: int = 16000
@@ -155,6 +159,7 @@ class AiSettings:
 
 
 AI_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+AI_PROVIDERS = frozenset({"anthropic", "openai_codex", "chatgpt", "gemini"})
 
 
 @dataclass
@@ -323,6 +328,8 @@ def validate(settings: Settings) -> None:
         raise ConfigurationError("station.poll_seconds must be positive")
     if "ro" not in station.mount_options.split(",") or "rw" in station.mount_options.split(","):
         raise ConfigurationError("station.mount_options must include ro and must not include rw")
+    if settings.ai.provider not in AI_PROVIDERS:
+        raise ConfigurationError(f"ai.provider must be one of {sorted(AI_PROVIDERS)}")
     if settings.ai.effort not in AI_EFFORTS:
         raise ConfigurationError(f"ai.effort must be one of {sorted(AI_EFFORTS)}")
     if settings.ai.max_iterations < 1 or settings.ai.token_budget < 1000:
